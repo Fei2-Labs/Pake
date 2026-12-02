@@ -156,21 +156,153 @@ func copyBriefly(_ s: String) {
 }
 
 // ---------- chooser ----------
+// A small panel with a search field over a list. Typing filters by name, username and
+// host (every word must match, case-insensitive). Up/Down move, Return fills, Esc cancels,
+// double-click fills.
+final class Chooser: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
+    let all: [Entry]
+    var shown: [Entry]
+    var result: Entry?
+    let panel: NSPanel
+    let search = NSSearchField()
+    let table = NSTableView()
+    let countLabel = NSTextField(labelWithString: "")
+
+    init(_ list: [Entry], title: String, subtitle: String, remembered: String?) {
+        // Remembered choice first, the rest keep their order.
+        var ordered = list
+        if let r = remembered, let i = ordered.firstIndex(where: { $0.id == r }) { ordered.insert(ordered.remove(at: i), at: 0) }
+        all = ordered; shown = ordered
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 420),
+                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init()
+        panel.title = title
+        panel.level = .floating
+        panel.delegate = self
+
+        let content = panel.contentView!
+        let sub = NSTextField(labelWithString: subtitle)
+        sub.textColor = .secondaryLabelColor; sub.lineBreakMode = .byTruncatingMiddle
+        search.placeholderString = "搜索名称、用户名或网址"
+        search.delegate = self
+        search.sendsSearchStringImmediately = true
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c"))
+        col.width = 420
+        table.addTableColumn(col)
+        table.headerView = nil
+        table.rowHeight = 34
+        table.usesAlternatingRowBackgroundColors = true
+        table.dataSource = self; table.delegate = self
+        table.target = self; table.doubleAction = #selector(confirm)
+        let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+
+        countLabel.textColor = .secondaryLabelColor
+        let ok = NSButton(title: "填入", target: self, action: #selector(confirm)); ok.keyEquivalent = "\r"
+        let cancel = NSButton(title: "取消", target: self, action: #selector(dismiss)); cancel.keyEquivalent = "\u{1b}"
+
+        for v in [sub, search, scroll, countLabel, ok, cancel] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(v) }
+        NSLayoutConstraint.activate([
+            sub.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            sub.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            sub.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            search.topAnchor.constraint(equalTo: sub.bottomAnchor, constant: 8),
+            search.leadingAnchor.constraint(equalTo: sub.leadingAnchor),
+            search.trailingAnchor.constraint(equalTo: sub.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: sub.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: sub.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: ok.topAnchor, constant: -12),
+            ok.trailingAnchor.constraint(equalTo: sub.trailingAnchor),
+            ok.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -12),
+            cancel.trailingAnchor.constraint(equalTo: ok.leadingAnchor, constant: -8),
+            cancel.centerYAnchor.constraint(equalTo: ok.centerYAnchor),
+            countLabel.leadingAnchor.constraint(equalTo: sub.leadingAnchor),
+            countLabel.centerYAnchor.constraint(equalTo: ok.centerYAnchor),
+        ])
+        refresh()
+    }
+
+    func run() -> Entry? {
+        panel.center()
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(search)
+        NSApp.runModal(for: panel)
+        panel.orderOut(nil)
+        return result
+    }
+
+    func haystack(_ e: Entry) -> String { ([e.name, e.user] + e.hosts).joined(separator: " ").lowercased() }
+
+    func refresh() {
+        let words = search.stringValue.lowercased().split(separator: " ").map(String.init)
+        shown = words.isEmpty ? all : all.filter { e in let h = haystack(e); return words.allSatisfy { h.contains($0) } }
+        table.reloadData()
+        if !shown.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false); table.scrollRowToVisible(0) }
+        countLabel.stringValue = "\(shown.count) / \(all.count)"
+    }
+
+    func controlTextDidChange(_ obj: Notification) { refresh() }
+
+    // Arrow keys and Return work while the cursor stays in the search field.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        let row = table.selectedRow
+        switch sel {
+        case #selector(NSResponder.moveDown(_:)):
+            if row + 1 < shown.count { table.selectRowIndexes(IndexSet(integer: row + 1), byExtendingSelection: false); table.scrollRowToVisible(row + 1) }
+            return true
+        case #selector(NSResponder.moveUp(_:)):
+            if row > 0 { table.selectRowIndexes(IndexSet(integer: row - 1), byExtendingSelection: false); table.scrollRowToVisible(row - 1) }
+            return true
+        case #selector(NSResponder.insertNewline(_:)):
+            confirm(); return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            dismiss(); return true
+        default:
+            return false
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let e = shown[row]
+        let cell = NSTableCellView()
+        let name = NSTextField(labelWithString: e.name.isEmpty ? (e.hosts.first ?? "?") : e.name)
+        name.font = .systemFont(ofSize: 13, weight: .medium); name.lineBreakMode = .byTruncatingTail
+        let detail = NSTextField(labelWithString: [e.user, e.hosts.first ?? ""].filter { !$0.isEmpty }.joined(separator: "  ·  "))
+        detail.font = .systemFont(ofSize: 11); detail.textColor = .secondaryLabelColor; detail.lineBreakMode = .byTruncatingTail
+        for v in [name, detail] { v.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(v) }
+        NSLayoutConstraint.activate([
+            name.topAnchor.constraint(equalTo: cell.topAnchor, constant: 2),
+            name.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            name.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            detail.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 1),
+            detail.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+            detail.trailingAnchor.constraint(equalTo: name.trailingAnchor),
+        ])
+        return cell
+    }
+
+    @objc func confirm() {
+        let row = table.selectedRow
+        guard row >= 0, row < shown.count else { NSSound.beep(); return }
+        result = shown[row]
+        NSApp.stopModal()
+    }
+
+    @objc func dismiss() { result = nil; NSApp.stopModal() }
+
+    func windowWillClose(_ notification: Notification) { if result == nil { NSApp.stopModal() } }
+}
+
 func choose(_ list: [Entry], host: String, title: String, force: Bool) -> Entry? {
     if list.count == 1 && !force { return list[0] }
     let remembered = UserDefaults.standard.string(forKey: "choice." + host)
-    NSApp.activate(ignoringOtherApps: true)
-    let a = NSAlert(); a.messageText = title; a.informativeText = host
-    let pop = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26))
-    for (i, e) in list.enumerated() {
-        let item = NSMenuItem(title: e.user.isEmpty ? e.name : "\(e.name) — \(e.user)", action: nil, keyEquivalent: "")
-        item.tag = i; pop.menu?.addItem(item)
-        if e.id == remembered { pop.select(item) }
-    }
-    a.accessoryView = pop; a.addButton(withTitle: "填入"); a.addButton(withTitle: "取消")
-    a.window.level = .floating
-    guard a.runModal() == .alertFirstButtonReturn, let sel = pop.selectedItem else { return nil }
-    let e = list[sel.tag]; UserDefaults.standard.set(e.id, forKey: "choice." + host)
+    let chooser = Chooser(list, title: title, subtitle: host, remembered: remembered)
+    guard let e = chooser.run() else { return nil }
+    UserDefaults.standard.set(e.id, forKey: "choice." + host)
     return e
 }
 
