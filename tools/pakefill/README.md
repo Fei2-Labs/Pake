@@ -40,6 +40,8 @@ To start it at login, add `PakeFill.app` to System Settings → General → Logi
 4. Vault entries are matched by host, then by registrable domain.
 5. With several matches it shows a chooser and remembers the last choice per host. When the address could not be read, or nothing matched, it always asks before filling.
 
+The chooser has a search field that has focus when it opens. Typing filters the list by entry name, username and website, and every word typed must match. Use ↑ and ↓ to move, Return to fill, and Esc to cancel. The last choice for the site is listed first.
+
 ## Safety behaviour
 
 - A password is pasted only into a field that macOS reports as a secure text field. If the field cannot be identified, the password is put on the clipboard for 30 seconds instead and you paste it yourself.
