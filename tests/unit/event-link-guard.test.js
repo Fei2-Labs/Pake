@@ -507,6 +507,46 @@ describe("event link guard", () => {
     expect(context.window.location.href).toBe("https://example.com/app");
   });
 
+  it.each([
+    ["with new_window", { new_window: true }],
+    ["without new_window", {}],
+  ])(
+    "hands the page's own blob document to the engine %s",
+    (_label, config) => {
+      // An invoice preview: the page fetches a PDF, makes a blob: address for
+      // it and opens that. It has no host, so it used to read as another site
+      // and was then dropped, because no browser can open a blob.
+      const context = loadEventHelpers({ withTauri: true });
+      context.window.pakeConfig = config;
+      const popup = { location: { href: "about:blank" } };
+      const nativeOpen = vi.fn(() => popup);
+      context.window.open = nativeOpen;
+      runDomReady(context);
+      const blob =
+        "blob:https://example.com/3f0c1c1e-7a52-4d5e-9d2b-000000000001";
+      expect(context.window.open(blob, "_blank", "noopener")).toBe(popup);
+      expect(nativeOpen.mock.calls).toEqual([[blob, "_blank", "noopener"]]);
+      expect(
+        context.invokeCalls.filter(([cmd]) => cmd === "plugin:opener|open_url"),
+      ).toEqual([]);
+      expect(context.window.location.href).toBe("https://example.com/app");
+    },
+  );
+
+  it("does not treat another origin's blob address as the page's own", () => {
+    const context = loadEventHelpers({ withTauri: true });
+    const nativeOpen = vi.fn(() => ({}));
+    context.window.open = nativeOpen;
+    runDomReady(context);
+    const blob =
+      "blob:https://outside.example/3f0c1c1e-7a52-4d5e-9d2b-000000000002";
+    expect(context.window.open(blob, "_blank")).toBeNull();
+    expect(nativeOpen).not.toHaveBeenCalled();
+    expect(
+      context.invokeCalls.filter(([cmd]) => cmd === "plugin:opener|open_url"),
+    ).toEqual([]);
+  });
+
   it.each(["https://outside.example/report", "https://example.com/report"])(
     "retains the default route for a new named context: %s",
     (url) => {
