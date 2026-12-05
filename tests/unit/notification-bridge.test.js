@@ -293,11 +293,18 @@ describe("notification bridge", () => {
 
   it("validates native click callback ids even if they come from old stored notifications", () => {
     const source = fs.readFileSync("src-tauri/src/app/notification.rs", "utf8");
-    const callback = source.slice(
-      source.indexOf("fn did_activate("),
-      source.indexOf("fn should_present("),
+    // Both native centers hand a clicked identifier to route_click, which is
+    // the only caller of dispatch_click on macOS.
+    const router = source.slice(
+      source.indexOf("fn route_click("),
+      source.indexOf("define_class!("),
     );
-    expect(callback).toContain("validate_id(id)");
+    expect(router).toContain("validate_id(id).is_err()");
+    expect(router.indexOf("validate_id(id)")).toBeLessThan(
+      router.indexOf("dispatch_click("),
+    );
+    const macos = source.slice(source.indexOf("mod macos {"));
+    expect(macos.match(/dispatch_click\(/g)).toHaveLength(1);
   });
 
   it("routes an addEventListener click handler with the notification as target", async () => {
