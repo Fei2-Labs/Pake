@@ -7,7 +7,7 @@
 //! routing: Slack never jumps to the conversation the notification came from.
 //!
 //! macOS therefore delivers notifications itself through
-//! `NSUserNotificationCenter` with a delegate and routes the click back to the
+//! `UNUserNotificationCenter` with a delegate and routes the click back to the
 //! originating webview. Other platforms keep the plugin path, and the page falls
 //! back to the focus heuristic in `inject/event.js`.
 
@@ -93,7 +93,7 @@ pub struct NotificationParams {
     body: String,
     icon: String,
     #[serde(default)]
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     silent: bool,
 }
 
@@ -235,26 +235,53 @@ fn dispatch_click(app: &AppHandle, window_label: &str, id: &str) {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    // The whole NSUserNotification family is deprecated in favour of
-    // UserNotifications.framework, which needs a provisioned bundle and a
-    // permission prompt that a webpage wrapper cannot meaningfully ask for.
-    // This is also the API the notification plugin already reaches through
-    // notify-rust, so staying on it keeps notification appearance unchanged.
+    // Notifications go through UserNotifications.framework. The older
+    // NSUserNotificationCenter still exists as a class, but on current macOS it
+    // drops what an app hands it without registering the app in System Settings,
+    // so nothing was shown (measured on macOS 26.6, 2026-12-04). An ad hoc
+    // signed app may use the newer framework as long as it runs from an
+    // Applications folder: the first notification raises the system's Allow
+    // prompt, and the app then appears under Notifications in System Settings.
+    //
+    // The deprecated center stays as a fallback for the one case the newer
+    // framework refuses outright, a bundle the system will not authorize (an app
+    // run from a temporary folder reports "Notifications are not allowed for
+    // this application").
     #![allow(deprecated)]
 
     use super::{dispatch_click, validate_id, NotificationParams};
+    use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, ProtocolObject};
+    use objc2::runtime::{AnyClass, Bool, ProtocolObject};
     use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_foundation::{
-        NSObject, NSObjectProtocol, NSString, NSUserNotification, NSUserNotificationCenter,
-        NSUserNotificationCenterDelegate,
+        NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString, NSUserNotification,
+        NSUserNotificationCenter,
+    };
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+        UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use std::cell::OnceCell;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
     use tauri::AppHandle;
 
     static NATIVE_CLICK_READY: AtomicBool = AtomicBool::new(false);
+
+    /// What the system said the last time authorization was requested.
+    const AUTH_UNKNOWN: u8 = 0;
+    const AUTH_GRANTED: u8 = 1;
+    /// The user answered "Don't Allow", or left the prompt unanswered. Requests
+    /// are still accepted and land silently in Notification Center, so keep
+    /// using the framework: the user can turn banners on in System Settings.
+    const AUTH_DENIED: u8 = 2;
+    /// The system refuses this bundle. Only then is the legacy center used.
+    const AUTH_UNAVAILABLE: u8 = 3;
+    static AUTH_STATE: AtomicU8 = AtomicU8::new(AUTH_UNKNOWN);
+
+    /// `UNErrorCodeNotificationsNotAllowed`.
+    const UN_ERROR_NOT_ALLOWED: isize = 1;
 
     thread_local! {
         static DELEGATE: OnceCell<Retained<Delegate>> = const { OnceCell::new() };
@@ -262,6 +289,19 @@ mod macos {
 
     struct DelegateIvars {
         app: AppHandle,
+    }
+
+    /// Splits `<window label>|<id>` and hands a validated click to the page.
+    /// `rsplit_once` because a popup window label comes from the page's
+    /// `window.open` name and may itself contain '|', while the id never can.
+    fn route_click(app: &AppHandle, identifier: &str) {
+        let Some((label, id)) = identifier.rsplit_once('|') else {
+            return;
+        };
+        if validate_id(id).is_err() {
+            return;
+        }
+        dispatch_click(app, label, id);
     }
 
     define_class!(
@@ -276,7 +316,41 @@ mod macos {
 
         unsafe impl NSObjectProtocol for Delegate {}
 
-        unsafe impl NSUserNotificationCenterDelegate for Delegate {
+        unsafe impl UNUserNotificationCenterDelegate for Delegate {
+            // Show the banner even when Pake is frontmost: the window that owns
+            // the conversation may still be hidden or in the background, and the
+            // click is what routes the page there.
+            #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+            fn will_present(
+                &self,
+                _center: &UNUserNotificationCenter,
+                _notification: &UNNotification,
+                completion_handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
+            ) {
+                completion_handler.call((UNNotificationPresentationOptions::Banner
+                    | UNNotificationPresentationOptions::List
+                    | UNNotificationPresentationOptions::Sound,));
+            }
+
+            #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+            fn did_receive(
+                &self,
+                center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                completion_handler: &block2::DynBlock<dyn Fn()>,
+            ) {
+                let identifier = response.notification().request().identifier();
+                // A clicked notification otherwise stays in Notification Center.
+                center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&[
+                    &*identifier,
+                ]));
+                route_click(&self.ivars().app, &identifier.to_string());
+                completion_handler.call(());
+            }
+        }
+
+        /// Legacy callbacks, used only while `AUTH_UNAVAILABLE` holds.
+        impl Delegate {
             #[unsafe(method(userNotificationCenter:didActivateNotification:))]
             fn did_activate(
                 &self,
@@ -286,29 +360,12 @@ mod macos {
                 // Read the identifier before removing: keep the two steps
                 // independent of any ordering assumption about the removal.
                 let raw = notification.identifier().map(|s| s.to_string());
-
-                // NSUserNotificationCenter keeps an activated notification in
-                // Notification Center; without this it piles up after every click.
                 center.removeDeliveredNotification(notification);
-
-                let Some(identifier) = raw else {
-                    return;
-                };
-                // `rsplit_once` because a popup window label comes from the
-                // page's `window.open` name and may itself contain '|', while
-                // the id never can.
-                let Some((label, id)) = identifier.rsplit_once('|') else {
-                    return;
-                };
-                if validate_id(id).is_err() {
-                    return;
+                if let Some(identifier) = raw {
+                    route_click(&self.ivars().app, &identifier);
                 }
-                dispatch_click(&self.ivars().app, label, id);
             }
 
-            // Show the banner even when Pake is frontmost: the window that owns
-            // the conversation may still be hidden or in the background, and the
-            // click is what routes the page there.
             #[unsafe(method(userNotificationCenter:shouldPresentNotification:))]
             fn should_present(
                 &self,
@@ -327,36 +384,90 @@ mod macos {
         }
     }
 
+    /// `currentNotificationCenter` raises for a process without a bundle
+    /// identifier (`pnpm run dev` runs the bare binary), so ask the bundle first.
+    fn modern_center() -> Option<Retained<UNUserNotificationCenter>> {
+        NSBundle::mainBundle().bundleIdentifier()?;
+        AnyClass::get(c"UNUserNotificationCenter")?;
+        Some(UNUserNotificationCenter::currentNotificationCenter())
+    }
+
     /// `defaultUserNotificationCenter` is nil for a process without a bundle
-    /// identifier (`pnpm run dev` runs the bare binary), and the class itself
-    /// disappears if a future macOS finally drops the deprecated API. Probe once
-    /// here rather than risking a nil dereference on every notification.
-    fn default_center(mtm: MainThreadMarker) -> Option<Retained<NSUserNotificationCenter>> {
+    /// identifier, and the class itself disappears if a future macOS finally
+    /// drops the deprecated API.
+    fn legacy_center(mtm: MainThreadMarker) -> Option<Retained<NSUserNotificationCenter>> {
         let _ = mtm;
         let class = AnyClass::get(c"NSUserNotificationCenter")?;
         unsafe { msg_send![class, defaultUserNotificationCenter] }
+    }
+
+    /// Asks once per launch. The system shows its Allow prompt only the first
+    /// time an app asks; later calls answer at once from the stored decision.
+    fn request_authorization(center: &UNUserNotificationCenter) {
+        // "Not allowed" is reported both for a bundle the system refuses and for
+        // a user who declined, so a refusal is only recorded as declined here;
+        // `deliver` tells the two apart by whether the request is then accepted.
+        let handler = RcBlock::new(|granted: Bool, _error: *mut NSError| {
+            let state = if granted.as_bool() {
+                AUTH_GRANTED
+            } else {
+                AUTH_DENIED
+            };
+            // Never overwrite a refusal `deliver` has already established.
+            let _ = AUTH_STATE.compare_exchange(
+                AUTH_UNKNOWN,
+                state,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        });
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert
+                | UNAuthorizationOptions::Sound
+                | UNAuthorizationOptions::Badge,
+            &handler,
+        );
     }
 
     pub fn init(app: &AppHandle) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
-        let Some(center) = default_center(mtm) else {
-            return;
-        };
 
         DELEGATE.with(|cell| {
             let delegate = cell.get_or_init(|| Delegate::new(mtm, app.clone()));
-            unsafe { center.setDelegate(Some(ProtocolObject::from_ref(&**delegate))) };
+            if let Some(center) = modern_center() {
+                center.setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
+                NATIVE_CLICK_READY.store(true, Ordering::SeqCst);
+                // The Dock shows a badge only for an app the user allowed to
+                // badge its icon, so ask at launch rather than waiting for the
+                // first notification: a page may set an unread count without
+                // ever posting one.
+                request_authorization(&center);
+            }
+            if let Some(center) = legacy_center(mtm) {
+                let _: () = unsafe { msg_send![&*center, setDelegate: &**delegate] };
+                NATIVE_CLICK_READY.store(true, Ordering::SeqCst);
+            }
         });
-        NATIVE_CLICK_READY.store(true, Ordering::SeqCst);
     }
 
     pub fn native_click_ready() -> bool {
         NATIVE_CLICK_READY.load(Ordering::SeqCst)
     }
 
-    /// Returns whether the notification was handed to the native center. `false`
+    fn deliver_legacy(mtm: MainThreadMarker, identifier: &str, title: &str, body: &str) {
+        let Some(center) = legacy_center(mtm) else {
+            return;
+        };
+        let notification = NSUserNotification::new();
+        notification.setTitle(Some(&NSString::from_str(title)));
+        notification.setInformativeText(Some(&NSString::from_str(body)));
+        notification.setIdentifier(Some(&NSString::from_str(identifier)));
+        center.deliverNotification(&notification);
+    }
+
+    /// Returns whether the notification was handed to a native center. `false`
     /// means the caller should fall back to the plugin path.
     pub fn deliver(
         app: &AppHandle,
@@ -370,20 +481,55 @@ mod macos {
         let identifier = format!("{window_label}|{}", params.id);
         let title = params.title.clone();
         let body = params.body.clone();
+        let silent = params.silent;
 
         app.run_on_main_thread(move || {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
-            let Some(center) = default_center(mtm) else {
+            let modern = if AUTH_STATE.load(Ordering::SeqCst) == AUTH_UNAVAILABLE {
+                None
+            } else {
+                modern_center()
+            };
+            let Some(center) = modern else {
+                deliver_legacy(mtm, &identifier, &title, &body);
                 return;
             };
 
-            let notification = NSUserNotification::new();
-            notification.setTitle(Some(&NSString::from_str(&title)));
-            notification.setInformativeText(Some(&NSString::from_str(&body)));
-            notification.setIdentifier(Some(&NSString::from_str(&identifier)));
-            center.deliverNotification(&notification);
+            if AUTH_STATE.load(Ordering::SeqCst) == AUTH_UNKNOWN {
+                request_authorization(&center);
+            }
+
+            let content = UNMutableNotificationContent::new();
+            content.setTitle(&NSString::from_str(&title));
+            content.setBody(&NSString::from_str(&body));
+            if !silent {
+                content.setSound(Some(&UNNotificationSound::defaultSound()));
+            }
+            let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+                &NSString::from_str(&identifier),
+                &content,
+                None,
+            );
+
+            // The system refuses the request itself only for a bundle it will
+            // not authorize at all; a user's "Don't Allow" still accepts it.
+            let handler = RcBlock::new(move |error: *mut NSError| {
+                if error.is_null() {
+                    return;
+                }
+                if unsafe { (*error).code() } == UN_ERROR_NOT_ALLOWED {
+                    AUTH_STATE.store(AUTH_UNAVAILABLE, Ordering::SeqCst);
+                }
+                let (identifier, title, body) = (identifier.clone(), title.clone(), body.clone());
+                dispatch::Queue::main().exec_async(move || {
+                    if let Some(mtm) = MainThreadMarker::new() {
+                        deliver_legacy(mtm, &identifier, &title, &body);
+                    }
+                });
+            });
+            center.addNotificationRequest_withCompletionHandler(&request, Some(&handler));
         })
         .map_err(|e| format!("Failed to dispatch notification: {e}"))?;
 
@@ -396,15 +542,20 @@ mod macos {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
-            let Some(center) = default_center(mtm) else {
-                return;
-            };
-            for notification in center.deliveredNotifications() {
-                if notification
-                    .identifier()
-                    .is_some_and(|value| value.to_string() == identifier)
-                {
-                    center.removeDeliveredNotification(&notification);
+            if let Some(center) = modern_center() {
+                let ns_identifier = NSString::from_str(&identifier);
+                let identifiers = NSArray::from_slice(&[&*ns_identifier]);
+                center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
+                center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
+            }
+            if let Some(center) = legacy_center(mtm) {
+                for notification in center.deliveredNotifications() {
+                    if notification
+                        .identifier()
+                        .is_some_and(|value| value.to_string() == identifier)
+                    {
+                        center.removeDeliveredNotification(&notification);
+                    }
                 }
             }
         })
