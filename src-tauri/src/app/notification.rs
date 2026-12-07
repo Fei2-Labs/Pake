@@ -548,8 +548,21 @@ mod macos {
                 center.removeDeliveredNotificationsWithIdentifiers(&identifiers);
                 center.removePendingNotificationRequestsWithIdentifiers(&identifiers);
             }
+            // Only the legacy center holds anything when it was the one used.
+            if AUTH_STATE.load(Ordering::SeqCst) != AUTH_UNAVAILABLE {
+                return;
+            }
             if let Some(center) = legacy_center(mtm) {
-                for notification in center.deliveredNotifications() {
+                // The header declares this array non-null, but current macOS
+                // returns nil for an app that posts through the newer framework.
+                // The typed binding panics on nil, and a panic here crosses an
+                // Objective-C frame and aborts the app, so read it as optional.
+                let delivered: Option<Retained<NSArray<NSUserNotification>>> =
+                    unsafe { msg_send![&*center, deliveredNotifications] };
+                let Some(delivered) = delivered else {
+                    return;
+                };
+                for notification in delivered {
                     if notification
                         .identifier()
                         .is_some_and(|value| value.to_string() == identifier)
