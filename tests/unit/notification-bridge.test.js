@@ -307,6 +307,17 @@ describe("notification bridge", () => {
     expect(macos.match(/dispatch_click\(/g)).toHaveLength(1);
   });
 
+  it("reads the legacy delivered list as optional, since macOS returns nil for it", () => {
+    const source = fs.readFileSync("src-tauri/src/app/notification.rs", "utf8");
+    const withdraw = source.slice(source.indexOf("pub fn withdraw("));
+    // The typed binding panics on nil, and that panic aborts the app.
+    expect(withdraw).not.toContain("center.deliveredNotifications()");
+    expect(withdraw).toContain("Option<Retained<NSArray<NSUserNotification>>>");
+    expect(withdraw).toContain(
+      "AUTH_STATE.load(Ordering::SeqCst) != AUTH_UNAVAILABLE",
+    );
+  });
+
   it("routes an addEventListener click handler with the notification as target", async () => {
     const bridge = loadNotificationBridge({ nativeClick: true });
     const notif = new bridge.Notification("Ann", { body: "hi" });
