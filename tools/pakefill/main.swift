@@ -104,14 +104,34 @@ func findWebURL(_ app: AXUIElement) -> URL? {
     return nil
 }
 
-enum Focus { case secure, text, other, unknown }
+enum Focus {
+    case secure, other, unknown
+    case text(code: Bool)  // a plain text field; code is true when it asks for a one-time code
+}
 func focusKind(_ app: AXUIElement) -> Focus {
     guard let f = axAttr(app, kAXFocusedUIElementAttribute) else { return .unknown }
     let el = f as! AXUIElement
     guard let role = axAttr(el, kAXRoleAttribute) as? String else { return .unknown }
     if (axAttr(el, kAXSubroleAttribute) as? String) == "AXSecureTextField" { return .secure }
-    if ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { return .text }
+    if ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) { return .text(code: isCodeField(el)) }
     return .other
+}
+
+// A one-time-code field, judged by the words the page puts on it (placeholder,
+// label, id). WebKit does not expose autocomplete="one-time-code" to AX.
+let codeWords = ["one-time", "onetime", "otp", "totp", "2fa", "two-factor", "two factor", "mfa",
+                 "verification code", "authentication code", "security code", "auth code",
+                 "6-digit", "6 digit", "authenticator", "验证码", "动态码", "校验码", "認証コード"]
+func isCodeField(_ el: AXUIElement) -> Bool {
+    var parts: [String] = []
+    for a in ["AXPlaceholderValue", kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute, "AXDOMIdentifier"] {
+        if let s = axAttr(el, a) as? String { parts.append(s) }
+    }
+    if let t = axAttr(el, kAXTitleUIElementAttribute), let s = axAttr(t as! AXUIElement, kAXValueAttribute) as? String {
+        parts.append(s)
+    }
+    let text = parts.joined(separator: " ").lowercased()
+    return codeWords.contains { text.contains($0) }
 }
 
 func packagedHost(appName: String) -> String? {
@@ -206,12 +226,23 @@ func handle(_ hotkey: UInt32) {
     waitModifiersUp()
     let tag = "app=\(appName) host=\(host) pageHostRead=\(pageHost != nil) matched=\(matched)"
 
+    // The current one-time code of the entry, or nil when the entry stores none.
+    func totp() -> String? {
+        let (rc, out) = rbw(["code", entry.id])
+        let c = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return rc == 0 && !c.isEmpty ? c : nil
+    }
+
     if hotkey == 2 {
-        let (rc, code) = rbw(["code", entry.id])
-        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard rc == 0, !c.isEmpty else { notify("这个账号在 Bitwarden 里没有存验证码"); log("no totp \(tag)"); return }
-        if focusKind(axApp) == .other { copyBriefly(c); notify("验证码已复制，30 秒内按 ⌘V 粘贴"); log("totp copied \(tag)"); return }
+        guard let c = totp() else { notify("这个账号在 Bitwarden 里没有存验证码"); log("no totp \(tag)"); return }
+        if case .other = focusKind(axApp) { copyBriefly(c); notify("验证码已复制，30 秒内按 ⌘V 粘贴"); log("totp copied \(tag)"); return }
         paste(c); log("totp filled \(tag)"); return
+    }
+
+    // ⌃⌥L on a one-time-code field (a two-step login's second page): fill the code.
+    if case .text(code: true) = focusKind(axApp) {
+        guard let c = totp() else { notify("这个账号在 Bitwarden 里没有存验证码"); log("no totp \(tag)"); return }
+        paste(c); log("login filled fields=totp \(tag)"); return
     }
 
     let (rc, raw) = rbw(["get", "--raw", entry.id])
@@ -219,17 +250,32 @@ func handle(_ hotkey: UInt32) {
           let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
           let data = obj["data"] as? [String: Any] else { notify("读取账号失败"); log("get failed \(tag)"); return }
     let user = (data["username"] as? String) ?? "", pass = (data["password"] as? String) ?? ""
+
+    // After the password: when the next field asks for a one-time code, fill it too.
+    // Only moves focus when the entry has a code, so other logins behave as before.
+    func codeAfterPassword() -> String {
+        guard let c = totp() else { return "" }
+        key(kVK_Tab); usleep(200_000)
+        guard case .text(code: true) = focusKind(axApp) else { return "" }
+        paste(c); return "+totp"
+    }
+
     switch focusKind(axApp) {
     case .secure:
-        paste(pass); log("login filled fields=password \(tag)")
+        paste(pass); log("login filled fields=password\(codeAfterPassword()) \(tag)")
     case .other:
         notify("先点一下用户名或密码输入框，再按 ⌃⌥L"); log("focus not a text field \(tag)")
     case .text, .unknown:
         if !user.isEmpty { paste(user) }
         key(kVK_Tab); usleep(200_000)
-        if focusKind(axApp) == .secure { paste(pass); log("login filled fields=username+password \(tag)") }
-        else if focusKind(axApp) == .unknown { copyBriefly(pass); notify("已填用户名。密码已复制，30 秒内在密码框按 ⌘V"); log("login username filled, password copied \(tag)") }
-        else { notify("已填用户名。到密码页后再按一次 ⌃⌥L"); log("login filled fields=username \(tag)") }
+        switch focusKind(axApp) {
+        case .secure:
+            paste(pass); log("login filled fields=username+password\(codeAfterPassword()) \(tag)")
+        case .unknown:
+            copyBriefly(pass); notify("已填用户名。密码已复制，30 秒内在密码框按 ⌘V"); log("login username filled, password copied \(tag)")
+        default:
+            notify("已填用户名。到密码页后再按一次 ⌃⌥L"); log("login filled fields=username \(tag)")
+        }
     }
 }
 
