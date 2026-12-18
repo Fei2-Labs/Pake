@@ -176,9 +176,12 @@ func copyBriefly(_ s: String) {
 }
 
 // ---------- chooser ----------
-func choose(_ list: [Entry], host: String, title: String, force: Bool) -> Entry? {
-    if list.count == 1 && !force { return list[0] }
+// Returns the account and whether a dialog was shown. Without `force`, a single
+// match or the account last chosen for this host is used without asking.
+func choose(_ list: [Entry], host: String, title: String, force: Bool) -> (Entry, Bool)? {
+    if list.count == 1 && !force { return (list[0], false) }
     let remembered = UserDefaults.standard.string(forKey: "choice." + host)
+    if !force, let id = remembered, let e = list.first(where: { $0.id == id }) { return (e, false) }
     NSApp.activate(ignoringOtherApps: true)
     let a = NSAlert(); a.messageText = title; a.informativeText = host
     let pop = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 380, height: 26))
@@ -191,7 +194,7 @@ func choose(_ list: [Entry], host: String, title: String, force: Bool) -> Entry?
     a.window.level = .floating
     guard a.runModal() == .alertFirstButtonReturn, let sel = pop.selectedItem else { return nil }
     let e = list[sel.tag]; UserDefaults.standard.set(e.id, forKey: "choice." + host)
-    return e
+    return (e, true)
 }
 
 // ---------- main action ----------
@@ -218,10 +221,11 @@ func handle(_ hotkey: UInt32) {
     let matched = !list.isEmpty
     if list.isEmpty { list = all.sorted { $0.name.lowercased() < $1.name.lowercased() } }
     // Ask before filling whenever the page address could not be read, or nothing matched.
-    let force = pageHost == nil || !matched
+    // ⌃⌥⇧L / ⌃⌥⇧T (ids 3, 4) always show the chooser, to switch accounts.
+    let pick = hotkey >= 3
+    let force = pageHost == nil || !matched || pick
     let title = !matched ? "没有匹配的账号，手动选一个" : (pageHost == nil ? "读不到当前页面地址，确认要填的账号" : "选择账号")
-    let asked = force || list.count > 1
-    guard let entry = choose(list, host: host, title: title, force: force) else { log("cancelled host=\(host)"); return }
+    guard let (entry, asked) = choose(list, host: host, title: title, force: force) else { log("cancelled host=\(host)"); return }
     if asked { front.activate(options: []); usleep(500_000) }
     waitModifiersUp()
     let tag = "app=\(appName) host=\(host) pageHostRead=\(pageHost != nil) matched=\(matched)"
@@ -233,7 +237,7 @@ func handle(_ hotkey: UInt32) {
         return rc == 0 && !c.isEmpty ? c : nil
     }
 
-    if hotkey == 2 {
+    if hotkey == 2 || hotkey == 4 {
         guard let c = totp() else { notify("这个账号在 Bitwarden 里没有存验证码"); log("no totp \(tag)"); return }
         if case .other = focusKind(axApp) { copyBriefly(c); notify("验证码已复制，30 秒内按 ⌘V 粘贴"); log("totp copied \(tag)"); return }
         paste(c); log("totp filled \(tag)"); return
@@ -291,9 +295,10 @@ func registerHotkeys() {
         DispatchQueue.main.async { handle(id) }
         return noErr
     }, 1, &spec, nil, &handlerRef)
-    for (id, code) in [(1, kVK_ANSI_L), (2, kVK_ANSI_T)] {
+    let plain = controlKey | optionKey, shifted = controlKey | optionKey | shiftKey
+    for (id, code, mods) in [(1, kVK_ANSI_L, plain), (2, kVK_ANSI_T, plain), (3, kVK_ANSI_L, shifted), (4, kVK_ANSI_T, shifted)] {
         var ref: EventHotKeyRef?
-        let st = RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey),
+        let st = RegisterEventHotKey(UInt32(code), UInt32(mods),
                                      EventHotKeyID(signature: OSType(0x50414B46), id: UInt32(id)),
                                      GetApplicationEventTarget(), 0, &ref)
         log("hotkey \(id) register status=\(st)")

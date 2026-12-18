@@ -45,7 +45,7 @@ To start it at login, add `PakeFill.app` to System Settings → General → Logi
    ```
 
 4. Vault entries are matched by host, then by registrable domain.
-5. With several matches it shows a chooser and remembers the last choice per host. When the address could not be read, or nothing matched, it always asks before filling.
+5. With one match it fills without asking. With several matches it asks once, remembers the choice per host and fills that account without asking next time. Press ⌃⌥⇧L (or ⌃⌥⇧T for the code) to bring the chooser back and switch accounts. When the address could not be read, or nothing matched, it always asks before filling.
 
 ## Safety behaviour
 
