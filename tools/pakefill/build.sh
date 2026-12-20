@@ -9,5 +9,8 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$src/Info.plist" "$app/Contents/Info.plist"
 swiftc -O -swift-version 5 "$src/main.swift" -o "$app/Contents/MacOS/PakeFill"
-codesign --force -s - "$app"
+# Ad-hoc signing pins the designated requirement to the binary's hash, so
+# macOS dropped the Accessibility grant after every rebuild. Pin it to the
+# bundle identifier instead; the grant then survives rebuilds.
+codesign --force -s - -r='designated => identifier "com.clarezoe.pakefill"' "$app"
 echo "Built $app"
