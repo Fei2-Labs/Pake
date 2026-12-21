@@ -30,7 +30,7 @@ sh tools/pakefill/build.sh ~/pake-apps
 open ~/pake-apps/PakeFill.app
 ```
 
-On first use macOS asks for **Accessibility** permission (System Settings → Privacy & Security → Accessibility). PakeFill needs it to read the page address and to type into the app. The build is ad-hoc signed with a designated requirement on the bundle identifier (`com.clarezoe.pakefill`), so the permission survives rebuilds. A build from before this change needs the old Accessibility entry removed and the app added again once. Trade-off: any ad-hoc signed app with the same identifier would match the grant.
+On first use macOS asks for **Accessibility** permission (System Settings → Privacy & Security → Accessibility). PakeFill needs it to read the page address and to type into the app. The build is ad-hoc signed with a designated requirement on the bundle identifier from `Info.plist`, so the permission survives rebuilds. A build from before this change needs the old Accessibility entry removed and the app added again once. Trade-off: any ad-hoc signed app with the same identifier would match the grant.
 
 To start it at login, add `PakeFill.app` to System Settings → General → Login Items.
 
