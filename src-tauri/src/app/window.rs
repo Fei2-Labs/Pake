@@ -1078,6 +1078,11 @@ fn build_window(
     }
 
     #[cfg(target_os = "macos")]
+    {
+        window_builder = window_builder.initialization_script(include_str!("../inject/print.js"));
+    }
+
+    #[cfg(target_os = "macos")]
     if window_config.title_bar_follows_page() {
         window_builder =
             window_builder.initialization_script(include_str!("../inject/title_bar.js"));

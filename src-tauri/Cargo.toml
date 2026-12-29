@@ -52,7 +52,15 @@ dispatch = "0.2"
 # tree through hyper-util, which reads the proxy without that list.
 system-configuration = "0.7"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSDockTile", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = [
+  "NSApplication",
+  "NSDockTile",
+  "NSPrintInfo",
+  "NSPrintOperation",
+  "NSPrintPanel",
+  "NSResponder",
+  "NSWindow",
+] }
 objc2-foundation = { version = "0.3", features = [
   "NSArray",
   "NSEnumerator",
