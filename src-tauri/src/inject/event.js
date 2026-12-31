@@ -44,7 +44,7 @@ function packagedHomeUrl() {
   );
 }
 
-const shortcuts = {
+const pakeShortcuts = {
   "[": () => nativeNavigate("back"),
   "]": () => nativeNavigate("forward"),
   "-": () => zoomOut(),
@@ -105,9 +105,9 @@ function triggerPasteAsPlainText() {
 }
 
 function handleShortcut(event) {
-  if (shortcuts[event.key]) {
+  if (pakeShortcuts[event.key]) {
     event.preventDefault();
-    shortcuts[event.key]();
+    pakeShortcuts[event.key]();
   }
 }
 

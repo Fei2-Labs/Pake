@@ -6,8 +6,15 @@ A Pake app runs in the system WebView, which cannot load browser extensions, so 
 
 | Hotkey | Action                                                  |
 | ------ | ------------------------------------------------------- |
-| ⌃⌥L    | Fill username and password into the focused login form  |
+| ⌃⌥L    | Fill username and password into the focused login form, and the one-time code when the form asks for one |
 | ⌃⌥T    | Fill the one-time code (TOTP) stored on the vault entry |
+
+When the vault entry stores a one-time code, ⌃⌥L also fills it:
+
+- On a form that asks for the code right after the password, it moves to that field and fills it.
+- On a second login page that asks only for the code, press ⌃⌥L in the code field.
+
+A field counts as a code field when its placeholder, label or id mentions a one-time, verification or authenticator code (for example "6-digit code", "TOTP", "验证码"). Other fields get nothing extra; ⌃⌥T always fills the code into whatever field has focus.
 
 Passkeys are not supported. A passkey's private key cannot be exported from the vault, and a Pake app only offers passkeys it created itself (see the FAQ).
 
@@ -23,7 +30,7 @@ sh tools/pakefill/build.sh ~/pake-apps
 open ~/pake-apps/PakeFill.app
 ```
 
-On first use macOS asks for **Accessibility** permission (System Settings → Privacy & Security → Accessibility). PakeFill needs it to read the page address and to type into the app. The build is ad-hoc signed, so the permission has to be granted again after every rebuild.
+On first use macOS asks for **Accessibility** permission (System Settings → Privacy & Security → Accessibility). PakeFill needs it to read the page address and to type into the app. The build is ad-hoc signed with a designated requirement on the bundle identifier from `Info.plist`, so the permission survives rebuilds. A build from before this change needs the old Accessibility entry removed and the app added again once. Trade-off: any ad-hoc signed app with the same identifier would match the grant.
 
 To start it at login, add `PakeFill.app` to System Settings → General → Login Items.
 

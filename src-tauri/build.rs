@@ -12,6 +12,7 @@ fn main() {
             "clear_dock_badge",
             "update_theme_mode",
             "set_zoom",
+            "print_page",
             "webview_navigate",
             "set_title_bar_color",
             "quit_app",

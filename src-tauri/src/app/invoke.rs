@@ -1460,6 +1460,12 @@ pub fn set_zoom(window: WebviewWindow, percent: f64) -> Result<(), String> {
         .map_err(|e| format!("Failed to set zoom: {}", e))
 }
 
+/// The page's own print button on macOS (`inject/print.js`).
+#[command]
+pub fn print_page(window: WebviewWindow) -> Result<(), String> {
+    crate::app::print::print_window(&window).map_err(|e| format!("Failed to print: {}", e))
+}
+
 /// Native navigation for injected shortcuts (Linux/Windows Ctrl+R / [ / ]).
 /// Blank error pages have no JS context, so page `history` / `location` calls
 /// are no-ops; these use the platform webview API instead.
