@@ -619,7 +619,7 @@ pub fn handle_menu_click(app_handle: &AppHandle, id: &str) {
         }
         "print" => {
             if let Some(window) = focused_webview_window(app_handle) {
-                if window.print().is_err() {
+                if crate::app::print::print_window(&window).is_err() {
                     let _ = window.eval("window.print()");
                 }
             }
