@@ -877,6 +877,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const isDownloadRequired = (url, anchorElement, _e) =>
     Boolean(anchorElement.download) || isDownloadableFile(url);
 
+  // A blob: address carries the origin of the page that created it.
+  const isOwnBlobUrl = (url) => {
+    if (!/^blob:/i.test(url)) return false;
+    try {
+      return new URL(url).origin === window.location.origin;
+    } catch (error) {
+      return false;
+    }
+  };
+
   const handleExternalLink = (url) => {
     // Don't try to open blob: or data: URLs with shell
     if (isSpecialDownload(url)) {
@@ -1224,6 +1234,15 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (shouldBypassPakeLinkHandling(url)) {
+      return originalWindowOpen.call(window, url, name, specs);
+    }
+
+    // A document the page made itself, such as a generated PDF preview. A
+    // blob: address has no host, so the internal-URL test below reads it as
+    // another site and the external route then drops it, since no browser can
+    // open it: the click did nothing. Only the engine can load it, in a window
+    // of this app, so hand it over as it is.
+    if (isOwnBlobUrl(normalizedUrl)) {
       return originalWindowOpen.call(window, url, name, specs);
     }
 

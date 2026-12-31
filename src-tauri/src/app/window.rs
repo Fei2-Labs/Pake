@@ -355,10 +355,12 @@ fn global_api_name_script(url_type: &str, custom_js: &str) -> Option<&'static st
 }
 
 /// Whether a page's new-window request gets a window of its own: always with
-/// `--new-window`, and without it for a blank popup and for one that asks for
-/// a size.
+/// `--new-window`, and without it for a blank popup, for one that asks for a
+/// size, and for a `blob:` document. Only the page that made a blob can name
+/// it and only the engine can load it, so denying it leaves a generated PDF
+/// preview with nowhere to open.
 fn builds_requested_popup(allow_new_window: bool, target_url: &Url, sized: bool) -> bool {
-    allow_new_window || is_blank_popup_url(target_url) || sized
+    allow_new_window || is_blank_popup_url(target_url) || sized || target_url.scheme() == "blob"
 }
 
 #[cfg(test)]
@@ -498,6 +500,16 @@ mod popup_tests {
             &Url::parse("about:blank").unwrap(),
             false
         ));
+    }
+
+    #[test]
+    fn a_blob_document_is_built_without_new_window() {
+        // An invoice preview opens a blob: address the page made. Denied, it
+        // has nowhere else to go: no browser can load another page's blob.
+        let blob =
+            Url::parse("blob:https://example.com/3f0c1c1e-7a52-4d5e-9d2b-000000000001").unwrap();
+        assert!(builds_requested_popup(false, &blob, false));
+        assert!(builds_requested_popup(true, &blob, false));
     }
 
     #[test]
