@@ -13,6 +13,7 @@
     "allow-clear-dock-badge",
     "allow-update-theme-mode",
     "allow-set-zoom",
+    "allow-print-page",
     "allow-webview-navigate",
     "allow-set-title-bar-color",
     "allow-quit-app",
